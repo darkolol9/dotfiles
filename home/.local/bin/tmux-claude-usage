@@ -57,7 +57,7 @@ refresh() {
     local t; t=$(now)
     [ "$t" -ge "$next_try" ] || exit 0   # another tick already scheduled us out
 
-    local token tmp status retry delay
+    local token status retry delay   # tmp stays global: the EXIT trap reads it
     token=$(python3 -c "
 import json,sys
 try:
@@ -75,15 +75,20 @@ except Exception:
     unset token
     status=${status:-000}
 
-    # Only replace the cache with something that parses and carries both windows.
+    # Only replace the cache with something that parses as a usage response.
     if [ "$status" = 200 ] && python3 -c "
 import json, sys, datetime, time
 d = json.load(open(sys.argv[1]))
 out = {'fetched': int(time.time())}
+if not isinstance(d.get('seven_day'), dict):
+    sys.exit(1)               # not a usage response at all
 for k in ('five_hour', 'seven_day'):
     w = d.get(k)
+    # null = no window running: five_hour is null whenever nothing has used
+    # Claude in the current 5 hours. That is 0%, not a bad response.
     if not isinstance(w, dict) or w.get('utilization') is None:
-        sys.exit(1)
+        out[k] = 0
+        continue
     out[k] = round(float(w['utilization']))
     r = w.get('resets_at')
     if r:

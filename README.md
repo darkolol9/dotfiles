@@ -249,7 +249,9 @@ form, `󰚩 5h 42% · wk 87%`.
 **Last known value, always.** When a fetch fails, the previous numbers stay up
 with their age in the warning colour -- `rate-limited · last known 48m ago`
 -- instead of disappearing. A window whose reset time has passed shows `reset`,
-since its old number no longer applies.
+since its old number no longer applies. A window the API reports as `null`
+(no 5-hour session running because nothing has used Claude in the last five
+hours) counts as 0%.
 
 **Backoff.** The usage endpoint rate-limits (HTTP 429). A good fetch is reused
 for 5 minutes; each consecutive failure doubles the wait (5m, 10m, 20m, 40m,
