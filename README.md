@@ -24,6 +24,9 @@ The prefix is `Ctrl-Space`.
 | `home/.local/bin/tmux-sessions` | fzf session manager (`prefix + s`) |
 | `home/.local/bin/tmux-resurrect-save` | single-flight wrapper around resurrect's save |
 | `home/.local/bin/tmux-copy` | clipboard shim: X11 / Wayland / macOS / WSL |
+| `home/.local/bin/tmux-theme` | colour theme switcher |
+| `home/.config/tmux/themes/` | theme palettes |
+| `home/.config/tmux/theme.tmux` | applies the active palette to tmux's style options |
 | `home/.config/systemd/user/tmux.service` | starts a detached server at boot |
 
 ## What is deliberately not tracked
@@ -52,6 +55,34 @@ rebuilds the clones from them.
 
 Also `prefix + S` for tmux's native tree and `prefix + X` to kill the current
 session.
+
+## Themes
+
+`tmux-theme` opens an fzf picker with a preview of each theme's status bar and
+panes, and repaints every running tmux server live. `tmux-theme ruby` switches
+directly (a unique prefix like `ru` works), and `tmux-theme list` lists them.
+Inside tmux, `prefix + T` opens the same picker in a popup.
+
+| theme | |
+| --- | --- |
+| `catppuccin-mocha` | the original look, and the fallback for any missing role |
+| `ruby` | ruby red on garnet-black with a gold setting; `◆` session, `:symbol` windows |
+| `tokyo-night`, `gruvbox`, `nord` | the usual suspects |
+| `desktop` | follows the desktop-wide `themer`, when it is installed |
+
+A theme is a palette and nothing else: `~/.config/tmux/themes/<name>.conf` sets
+`@thm_bg`, `@thm_fg`, `@thm_accent` and the other roles (see any theme file for
+the full list). `.tmux.conf` refers only to those roles, never to hex colours,
+and so do the status scripts. To add a theme, copy a file and change the values.
+
+The choice is a symlink at `~/.local/state/tmux/theme.conf`, so it survives
+restarts but stays per machine.
+
+How it repaints without a reload: formats such as `status-right` use
+`#{@thm_*}` directly, and tmux expands those on every redraw. Style options
+are not expanded at draw time, so `theme.tmux` sets them with `set -F`, and
+`tmux-theme` re-sources it after every switch. `status-right` is never re-set
+at runtime, because tmux-continuum injects its autosave job into it at startup.
 
 ## Pane flash
 

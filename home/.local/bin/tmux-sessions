@@ -128,12 +128,15 @@ if ! tmux list-sessions >/dev/null 2>&1; then
     exit 0
 fi
 
+# Popup colours follow the active tmux theme (see tmux-theme).
+IFS='|' read -r c_surface c_accent c_alert c_ok c_dim < <(tmux display -p '#{@thm_surface}|#{@thm_accent}|#{@thm_alert}|#{@thm_accent2}|#{@thm_dim}' 2>/dev/null)
+
 selection=$(
     _list | fzf --ansi --multi --cycle --info=inline \
         --delimiter="$SEP" --with-nth=2.. \
         --layout=reverse --border=rounded --border-label=' tmux sessions ' \
         --prompt='session > ' --pointer='>' --marker='+' \
-        --color='border:#45475a,label:#89b4fa,prompt:#89b4fa,pointer:#f38ba8,marker:#a6e3a1,header:#6c7086' \
+        --color="border:${c_surface:-#45475a},label:${c_accent:-#89b4fa},prompt:${c_accent:-#89b4fa},pointer:${c_alert:-#f38ba8},marker:${c_ok:-#a6e3a1},header:${c_dim:-#6c7086}" \
         --header='tab mark  ctrl-a mark all  ctrl-o unmark all  ctrl-x kill marked
 enter switch  ctrl-n new  ctrl-r rename  ctrl-t preview' \
         --preview="'$SELF' --preview {1}" \

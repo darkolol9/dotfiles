@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# tmux-theme -- switch the tmux colour theme, live, in every running server.
+#
+#   tmux-theme              pick one with fzf (preview shows a mock status bar)
+#   tmux-theme <name>       switch to <name>
+#   tmux-theme list         list themes, * marks the active one
+#   tmux-theme current      print the active theme
+#   tmux-theme --reload     re-apply the active theme (themer calls this)
+#
+# Themes are palettes in ~/.config/tmux/themes/<name>.conf. The extra theme
+# "desktop" follows the desktop-wide `themer`, which writes its palette to
+# ~/.config/themer/current/tmux.conf.
+#
+# The choice is a symlink at ~/.local/state/tmux/theme.conf, which ~/.tmux.conf
+# sources at startup -- so it survives restarts and stays machine-local.
+set -uo pipefail
+
+THEMES="$HOME/.config/tmux/themes"
+APPLY="$HOME/.config/tmux/theme.tmux"
+DESKTOP="$HOME/.config/themer/current/tmux.conf"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux"
+LINK="$STATE_DIR/theme.conf"
+
+path_of() {
+    case "$1" in
+        desktop) echo "$DESKTOP" ;;
+        *)       echo "$THEMES/$1.conf" ;;
+    esac
+}
+
+names() {
+    for f in "$THEMES"/*.conf; do
+        [ -e "$f" ] && basename "$f" .conf
+    done
+    grep -qs '@thm_' "$DESKTOP" && echo desktop
+}
+
+current() {
+    local target
+    target="$(readlink "$LINK" 2>/dev/null)" || { echo catppuccin-mocha; return; }
+    [ "$target" = "$DESKTOP" ] && { echo desktop; return; }
+    basename "$target" .conf
+}
+
+# Every tmux server we own, not just the one $TMUX points at.
+servers() {
+    local d="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+    for s in "$d"/*; do [ -S "$s" ] && echo "$s"; done
+}
+
+repaint() {
+    local sock c
+    while IFS= read -r sock; do
+        # The fallback first, so a role the theme leaves out does not keep the
+        # previous theme's colour.
+        tmux -S "$sock" source-file "$THEMES/catppuccin-mocha.conf" \; \
+                        source-file -q "$LINK" \; \
+                        source-file "$APPLY" 2>/dev/null || continue
+        # Formats re-expand on the next redraw; force it rather than wait for
+        # status-interval.
+        while IFS= read -r c; do
+            tmux -S "$sock" refresh-client -t "$c" -S 2>/dev/null
+        done < <(tmux -S "$sock" list-clients -F '#{client_name}' 2>/dev/null)
+    done < <(servers)
+}
+
+switch_to() {
+    local name="$1" file
+    file="$(path_of "$name")"
+    if [ ! -f "$file" ]; then
+        # Accept an unambiguous prefix: `tmux-theme ru`.
+        local matches
+        matches="$(names | grep -- "^$name" || true)"
+        if [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ]; then
+            name="$matches"; file="$(path_of "$name")"
+        else
+            echo "tmux-theme: unknown theme '$1'" >&2
+            [ -n "$matches" ] && echo "  did you mean: $(echo $matches)" >&2
+            echo "  available: $(echo $(names))" >&2
+            exit 1
+        fi
+    fi
+    mkdir -p "$STATE_DIR"
+    ln -sfn "$file" "$LINK"
+    repaint
+    echo "tmux theme: $name"
+}
+
+# Value of one palette role in a theme file, falling back to catppuccin's.
+role() {
+    local v
+    v="$(sed -n "s/^set -g @thm_$2 *'\([^']*\)'.*/\1/p" "$1" | tail -1)"
+    [ -n "$v" ] || v="$(sed -n "s/^set -g @thm_$2 *'\([^']*\)'.*/\1/p" "$THEMES/catppuccin-mocha.conf")"
+    printf '%s' "$v"
+}
+
+# "#rrggbb" -> "r;g;b"
+rgb() { printf '%d;%d;%d' "0x${1:1:2}" "0x${1:3:2}" "0x${1:5:2}"; }
+fg()  { printf '\033[38;2;%sm' "$(rgb "$1")"; }
+bg()  { printf '\033[48;2;%sm' "$(rgb "$1")"; }
+
+preview() {
+    local f; f="$(path_of "$1")"
+    local B F S M D A A2 AL W FL I Y
+    B=$(role "$f" bg);  F=$(role "$f" fg);    S=$(role "$f" surface)
+    M=$(role "$f" muted); D=$(role "$f" dim); A=$(role "$f" accent)
+    A2=$(role "$f" accent2); AL=$(role "$f" alert); W=$(role "$f" warn)
+    FL=$(role "$f" flash); I=$(role "$f" icon); Y=$(role "$f" sym)
+    local R=$'\033[0m' BOLD=$'\033[1m'
+
+    printf '%s%s%s\n' "$BOLD" "$1" "$R"
+    sed -n '1s/^# *//p' "$f"
+    echo
+
+    # A mock of the real status bar.
+    printf '%s%s%s %s%s %s%s%s cpu %s12%%%s  ram %s%s74%%%s ' \
+        "$(bg "$A")" "$(fg "$B")" "$BOLD" "$I" "main" "$R" "$(bg "$B")" "$(fg "$D")" \
+        "$(fg "$F")" "$(fg "$D")" "$(bg "$B")" "$(fg "$W")" "$(fg "$D")"
+    printf '%s%s 1 %szsh %s- ' "$R$(bg "$B")" "$(fg "$M")" "$(fg "$F")$Y" "$(fg "$M")"
+    printf '%s%s 2 %snvim * %s\n' "$(bg "$A")" "$(fg "$B")" "$Y" "$R"
+    # Right side, with the prefix key held.
+    printf '%s %s PREFIX %s . %s host %s 12:34 %s\n' \
+        "$(bg "$B")" "$(bg "$AL")$(fg "$B")" "$(bg "$B")$(fg "$F")" \
+        "$(bg "$A2")$(fg "$B")" "$(bg "$B")$(fg "$F")" "$R"
+    echo
+
+    # Panes: an inactive one and the focused one, with its flash tint.
+    local w=18 line
+    printf -v line '%*s' "$w" ''
+    printf '%s┌%s┐%s┌%s┐%s\n' "$(fg "$S")" "${line// /─}" "$(fg "$A")" "${line// /─}" "$R"
+    printf '%s│%s%-*s%s│%s│%s%-*s%s│%s\n' "$(fg "$S")" "$(fg "$F")" "$w" ' $ irb' "$(fg "$S")" \
+        "$(fg "$A")" "$(bg "$FL")$(fg "$F")" "$w" ' > focused pane' "$R$(fg "$A")" "$R"
+    printf '%s│%s%-*s%s│%s│%s%-*s%s│%s\n' "$(fg "$S")" "$(fg "$D")" "$w" ' => nil' "$(fg "$S")" \
+        "$(fg "$A")" "$(bg "$FL")$(fg "$F")" "$w" '' "$R$(fg "$A")" "$R"
+    printf '%s└%s┘%s└%s┘%s\n' "$(fg "$S")" "${line// /─}" "$(fg "$A")" "${line// /─}" "$R"
+    echo
+    printf '%s%s copy-mode selection %s  %s%s message line %s\n' \
+        "$(bg "$A")" "$(fg "$B")" "$R" "$(bg "$S")" "$(fg "$F")" "$R"
+    echo
+    for c in "$B" "$S" "$D" "$M" "$F" "$A" "$A2" "$AL" "$W" "$FL"; do printf '%s    ' "$(bg "$c")"; done
+    printf '%s\n' "$R"
+}
+
+list() {
+    local cur n
+    cur="$(current)"
+    while IFS= read -r n; do
+        if [ "$n" = "$cur" ]; then printf '* %s\n' "$n"; else printf '  %s\n' "$n"; fi
+    done < <(names)
+}
+
+pick() {
+    command -v fzf >/dev/null || { list; exit 0; }
+    local self choice
+    self="$(command -v "$0" || echo "$0")"
+    choice="$(names | fzf --reverse --height=60% --border=rounded \
+        --border-label=' tmux theme ' --prompt='theme > ' \
+        --header="current: $(current)    enter apply  esc cancel" \
+        --preview="'$self' --preview {}" --preview-window='right,62%,border-left')" || exit 0
+    [ -n "$choice" ] && switch_to "$choice"
+}
+
+case "${1:-}" in
+    "")             if [ -t 0 ] && [ -t 1 ]; then pick; else list; fi ;;
+    list|ls)        list ;;
+    current)        current ;;
+    --reload)       repaint ;;
+    --preview)      preview "$2" ;;
+    -h|--help|help) sed -n '2,15s/^# \{0,1\}//p' "$0" ;;
+    *)              switch_to "$1" ;;
+esac
