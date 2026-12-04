@@ -62,6 +62,8 @@ repaint() {
             tmux -S "$sock" refresh-client -t "$c" -S 2>/dev/null
         done < <(tmux -S "$sock" list-clients -F '#{client_name}' 2>/dev/null)
     done < <(servers)
+    # The claude usage line bakes colours in when it renders; redo it now.
+    [ -x "$HOME/.local/bin/tmux-claude-usage" ] && "$HOME/.local/bin/tmux-claude-usage" --tick >/dev/null 2>&1
 }
 
 switch_to() {

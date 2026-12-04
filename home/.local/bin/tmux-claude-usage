@@ -1,58 +1,86 @@
 #!/usr/bin/env bash
-# Claude Code rate-limit segment for the tmux status line: session (5h) and
-# weekly utilisation, as percentages.
+# Claude usage, always on screen: session (5h) and weekly utilisation, drawn in
+# the top border of the window's top-right pane.
 #
-# Prints NOTHING, and exits 0, unless the data is genuinely available -- no
-# claude install, no credentials, no curl, a failed or unparsable fetch all
-# render an empty segment rather than an error or a stale-looking zero.
+#   tmux-claude-usage --tick      status-line hook: refresh if due, repaint the
+#                                 top line if it changed; prints nothing
+#   tmux-claude-usage --render [short]
+#                                 print the top line (tmux style markup);
+#                                 short is the compact form for narrow panes
+#   tmux-claude-usage --refresh   fetch now (detached by --tick; one at a time)
 #
-# The status line re-runs this every status-interval, so it never performs the
-# network call inline: it serves whatever is cached and refreshes in the
-# background. A tick with no cache yet prints nothing and the segment simply
-# appears a tick later.
+# The status line runs --tick every status-interval. It never does network I/O
+# itself: it serves the cache and kicks a detached refresh when one is due.
+# The rendered line is stored in the tmux option @claude_usage_top, which
+# pane-border-format pulls in, and clients are repainted only when it changes.
+#
+# Last known value, always. A failed fetch keeps the previous numbers on
+# screen, marked with how old they are, instead of hiding them. A window whose
+# reset time has passed shows "reset", since its old number no longer applies.
+#
+# Backoff. The usage endpoint rate-limits (HTTP 429). The old version of this
+# script retried every status tick while the cache was stale, which kept it
+# rate-limited indefinitely. Now: a successful fetch is good for 5 minutes;
+# each consecutive failure doubles the wait (5m, 10m, 20m... capped at 1h),
+# and a Retry-After header, when sent, is respected if longer.
 set -uo pipefail
 
 CREDS="$HOME/.claude/.credentials.json"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
-CACHE="$CACHE_DIR/tmux-claude-usage.json"
+CACHE="$CACHE_DIR/tmux-claude-usage.json"        # last good numbers
+STATE="$CACHE_DIR/tmux-claude-usage.state"       # next_try fails last_status
 LOCK="$CACHE_DIR/tmux-claude-usage.lock"
 ENDPOINT="https://api.anthropic.com/api/oauth/usage"
 
-FRESH_SECS=300     # younger than this: serve as is, no refresh. The endpoint
-                   # rate-limits, and a 5-hour window does not need finer
-                   # granularity than this.
-MAX_AGE_SECS=900   # older than this: treat as unusable and hide
+FRESH_SECS=300
+MAX_BACKOFF=3600
 
-age_of() { echo $(( $(date +%s) - $(stat -c %Y "$1" 2>/dev/null || echo 0) )); }
+now() { date +%s; }
 
-# --- internal: fetch and atomically replace the cache -----------------------
-if [ "${1:-}" = "--refresh" ]; then
+read_state() {
+    next_try=0 fails=0 last_status=""
+    [ -f "$STATE" ] && read -r next_try fails last_status < "$STATE" 2>/dev/null
+    next_try=${next_try:-0} fails=${fails:-0}
+}
+
+write_state() {   # next_try fails status
+    printf '%s %s %s\n' "$1" "$2" "$3" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+}
+
+# --- fetch ------------------------------------------------------------------
+refresh() {
     mkdir -p "$CACHE_DIR"
     exec 9>"$LOCK" || exit 0
     flock -n 9 || exit 0          # a refresh is already in flight
 
+    read_state
+    local t; t=$(now)
+    [ "$t" -ge "$next_try" ] || exit 0   # another tick already scheduled us out
+
+    local token tmp status retry delay
     token=$(python3 -c "
 import json,sys
 try:
     print(json.load(open(sys.argv[1]))['claudeAiOauth']['accessToken'])
 except Exception:
     sys.exit(1)
-" "$CREDS" 2>/dev/null) || exit 0
-    [ -n "$token" ] || exit 0
+" "$CREDS" 2>/dev/null) || { write_state $((t + FRESH_SECS)) "$fails" nocreds; exit 0; }
 
+    tmp=$(mktemp -d) || exit 0
+    trap 'rm -rf "$tmp"' EXIT
     # Token goes in via stdin config, never argv, so it cannot leak into ps.
-    body=$(printf 'url = "%s"\nheader = "Authorization: Bearer %s"\nheader = "anthropic-beta: oauth-2025-04-20"\n' \
-             "$ENDPOINT" "$token" |
-           curl -sS --max-time 10 -K - 2>/dev/null) || exit 0
+    status=$(printf 'url = "%s"\nheader = "Authorization: Bearer %s"\nheader = "anthropic-beta: oauth-2025-04-20"\n' \
+                 "$ENDPOINT" "$token" |
+             curl -sS --max-time 10 -K - -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' 2>/dev/null)
     unset token
+    status=${status:-000}
 
-    # Only replace the cache with something that actually parses and carries
-    # the two windows we render.
-    printf '%s' "$body" | python3 -c "
-import json, sys, datetime
-d = json.load(sys.stdin)
-out = {}
-for k in ('five_hour','seven_day'):
+    # Only replace the cache with something that parses and carries both windows.
+    if [ "$status" = 200 ] && python3 -c "
+import json, sys, datetime, time
+d = json.load(open(sys.argv[1]))
+out = {'fetched': int(time.time())}
+for k in ('five_hour', 'seven_day'):
     w = d.get(k)
     if not isinstance(w, dict) or w.get('utilization') is None:
         sys.exit(1)
@@ -63,76 +91,137 @@ for k in ('five_hour','seven_day'):
             out[k + '_reset'] = int(datetime.datetime.fromisoformat(r).timestamp())
         except Exception:
             pass
-json.dump(out, sys.stdout)
-" > "$CACHE.tmp" 2>/dev/null && mv "$CACHE.tmp" "$CACHE" || rm -f "$CACHE.tmp"
-    exit 0
-fi
+json.dump(out, open(sys.argv[2], 'w'))
+" "$tmp/body" "$CACHE.tmp" 2>/dev/null; then
+        mv "$CACHE.tmp" "$CACHE"
+        write_state $((t + FRESH_SECS)) 0 ok
+    else
+        rm -f "$CACHE.tmp"
+        fails=$((fails + 1))
+        delay=$(( FRESH_SECS << (fails - 1 < 4 ? fails - 1 : 4) ))
+        [ "$delay" -gt "$MAX_BACKOFF" ] && delay=$MAX_BACKOFF
+        retry=$(sed -n 's/^[Rr]etry-[Aa]fter: *\([0-9]*\).*/\1/p' "$tmp/headers" 2>/dev/null | head -1)
+        [ -n "$retry" ] && [ "$retry" -gt "$delay" ] && delay=$retry
+        write_state $((t + delay)) "$fails" "$status"
+    fi
+    # Repaint now rather than at the next tick.
+    "$0" --tick >/dev/null 2>&1
+}
 
 # --- render -----------------------------------------------------------------
-# Hide entirely unless every prerequisite is present.
-command -v claude  >/dev/null 2>&1 || exit 0
-command -v curl    >/dev/null 2>&1 || exit 0
-command -v python3 >/dev/null 2>&1 || exit 0
-[ -r "$CREDS" ] || exit 0
-
-if [ ! -f "$CACHE" ] || [ "$(age_of "$CACHE")" -ge "$FRESH_SECS" ]; then
-    setsid "$0" --refresh >/dev/null 2>&1 &   # detached: never blocks the status line
-fi
-
-[ -f "$CACHE" ] || exit 0
-[ "$(age_of "$CACHE")" -lt "$MAX_AGE_SECS" ] || exit 0
-
-# Reset fields are read with a default of 0 so a cache written by an older
-# version of this script still renders, just without the countdowns.
-read -r five seven five_reset seven_reset < <(python3 -c "
-import json,sys
-try:
-    d = json.load(open(sys.argv[1]))
-    print(int(d['five_hour']), int(d['seven_day']),
-          int(d.get('five_hour_reset') or 0), int(d.get('seven_day_reset') or 0))
-except Exception:
-    pass
-" "$CACHE" 2>/dev/null)
-[ -n "${five:-}" ] && [ -n "${seven:-}" ] || exit 0
-
-# Time until a window resets, coarsened to two units. Prints nothing for a
-# missing timestamp or one already in the past, so a stale cache shows the
-# percentages alone rather than a negative countdown.
-until_reset() {
-    local target=${1:-0} now diff d h m
-    [ "$target" -gt 0 ] || return 0
-    now=$(date +%s)
-    diff=$(( target - now ))
-    [ "$diff" -gt 0 ] || return 0
-    d=$(( diff / 86400 )); h=$(( diff % 86400 / 3600 )); m=$(( diff % 3600 / 60 ))
-    if   [ "$d" -gt 0 ]; then printf ' ↻%dd%dh' "$d" "$h"
-    elif [ "$h" -gt 0 ]; then printf ' ↻%dh%dm' "$h" "$m"
-    else                      printf ' ↻%dm' "$m"
+ago() {
+    local s=$1
+    if   [ "$s" -lt 60 ];    then printf 'just now'
+    elif [ "$s" -lt 3600 ];  then printf '%dm ago' $((s / 60))
+    elif [ "$s" -lt 86400 ]; then printf '%dh ago' $((s / 3600))
+    else                          printf '%dd ago' $((s / 86400))
     fi
 }
 
-worst=$(( five > seven ? five : seven ))
+until_reset() {   # coarsened to two units
+    local diff=$(( $1 - $(now) )) d h m
+    d=$(( diff / 86400 )); h=$(( diff % 86400 / 3600 )); m=$(( diff % 3600 / 60 ))
+    if   [ "$d" -gt 0 ]; then printf '%dd%dh' "$d" "$h"
+    elif [ "$h" -gt 0 ]; then printf '%dh%dm' "$h" "$m"
+    else                      printf '%dm' "$m"
+    fi
+}
 
-# Colour is a signal, not decoration: normal usage renders in the bar's own
-# foreground and only an elevated number takes on colour, so anything coloured
-# in this segment means something.
-#
-# Deliberately NOT a filled block. The neighbouring hostname block is filled
-# with the theme's accent2 (green in Catppuccin), and an "all is well" green
-# block next to it merged into one continuous bar with no visible boundary.
+render() {   # $1 = short: the compact form, for narrow panes
+    local short="${1:-}"
+    command -v python3 >/dev/null 2>&1 || return 0
+    [ -r "$CREDS" ] || return 0
+    [ -f "$CACHE" ] || return 0
 
-# Colours come from the active tmux theme's palette (see tmux-theme), with the
-# Catppuccin values as a fallback outside tmux. One tmux call for all of them.
-IFS='|' read -r c_alert c_warn c_dim c_ok < <(tmux display -p '#{@thm_alert}|#{@thm_warn}|#{@thm_dim}|#{@thm_accent2}' 2>/dev/null)
-c_alert=${c_alert:-#f38ba8} c_warn=${c_warn:-#f9e2af} c_dim=${c_dim:-#6c7086} c_ok=${c_ok:-#a6e3a1}
+    local five seven five_reset seven_reset fetched
+    read -r five seven five_reset seven_reset fetched < <(python3 -c "
+import json,os,sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(int(d['five_hour']), int(d['seven_day']),
+          int(d.get('five_hour_reset') or 0), int(d.get('seven_day_reset') or 0),
+          int(d.get('fetched') or os.path.getmtime(sys.argv[1])))
+except Exception:
+    pass
+" "$CACHE" 2>/dev/null)
+    [ -n "${five:-}" ] || return 0
 
-dim="$c_dim"
-if   [ "$worst" -ge 80 ]; then value="$c_alert"; emphasis=',bold'
-elif [ "$worst" -ge 50 ]; then value="$c_warn"; emphasis=''
-else                           value='default'; emphasis=''
-fi
+    local c_fg c_dim c_muted c_ok c_warn c_alert c_surface
+    IFS='|' read -r c_fg c_dim c_muted c_ok c_warn c_alert c_surface < <(tmux display -p \
+        '#{@thm_fg}|#{@thm_dim}|#{@thm_muted}|#{@thm_accent2}|#{@thm_warn}|#{@thm_alert}|#{@thm_surface}' 2>/dev/null)
+    c_fg=${c_fg:-#cdd6f4} c_dim=${c_dim:-#6c7086} c_muted=${c_muted:-#a6adc8} c_ok=${c_ok:-#a6e3a1}
+    c_warn=${c_warn:-#f9e2af} c_alert=${c_alert:-#f38ba8} c_surface=${c_surface:-#45475a}
 
-#   󰚩 5h 42% ↻2h13m  wk 13% ↻3d4h      (5-hour session window, then weekly)
-printf '#[fg=%s]󰚩 5h #[fg=%s%s]%d%%#[fg=%s,nobold]%s  wk #[fg=%s%s]%d%%#[fg=%s,nobold]%s  ' \
-       "$dim" "$value" "$emphasis" "$five"  "$dim" "$(until_reset "$five_reset")" \
-       "$value" "$emphasis" "$seven" "$dim" "$(until_reset "$seven_reset")"
+    # One window: label, a 10-cell meter, the percentage, time to reset.
+    # Short form: label and percentage only.
+    window() {
+        local label=$1 pct=$2 reset=$3 colour filled meter i
+        if [ "$reset" -gt 0 ] && [ "$reset" -le "$(now)" ]; then
+            printf '#[fg=%s]%s #[fg=%s]reset' "$c_dim" "$label" "$c_muted"
+            return
+        fi
+        if   [ "$pct" -ge 80 ]; then colour=$c_alert
+        elif [ "$pct" -ge 50 ]; then colour=$c_warn
+        else                         colour=$c_ok
+        fi
+        if [ -n "$short" ]; then
+            printf '#[fg=%s]%s #[fg=%s,bold]%d%%#[nobold]' "$c_dim" "$label" "$colour" "$pct"
+            return
+        fi
+        filled=$(( (pct + 5) / 10 )); [ "$filled" -gt 10 ] && filled=10
+        meter=""
+        for ((i = 0; i < 10; i++)); do
+            if [ "$i" -lt "$filled" ]; then meter+="#[fg=$colour]━"; else meter+="#[fg=$c_surface]━"; fi
+        done
+        printf '#[fg=%s]%s %s #[fg=%s,bold]%d%%#[nobold]' "$c_dim" "$label" "$meter" "$c_fg" "$pct"
+        [ "$reset" -gt 0 ] && printf ' #[fg=%s]↻ %s' "$c_dim" "$(until_reset "$reset")"
+    }
+
+    # Freshness: nothing when current; the age of the numbers when not, and
+    # why, in the warning colour.
+    local tail="" age
+    read_state
+    age=$(( $(now) - ${fetched:-0} ))
+    if [ "$age" -ge $((FRESH_SECS * 2)) ] && [ -n "$short" ]; then
+        tail=$(printf ' #[fg=%s]\U000f0996 %s' "$c_warn" "$(ago "$age" | cut -d' ' -f1)")
+    elif [ "$age" -ge $((FRESH_SECS * 2)) ]; then
+        local why="last known"
+        [ "$last_status" = 429 ] && why="rate-limited · last known"
+        tail=$(printf '  #[fg=%s]\U000f0996 %s %s' "$c_warn" "$why" "$(ago "$age")")
+    fi
+
+    if [ -n "$short" ]; then
+        printf ' #[fg=%s]\U000f06a9 %s #[fg=%s]· %s%s #[default]' \
+            "$c_muted" "$(window 5h "$five" "$five_reset")" "$c_surface" \
+            "$(window wk "$seven" "$seven_reset")" "$tail"
+        return
+    fi
+    printf ' #[fg=%s]\U000f06a9 claude  %s  #[fg=%s]│  %s%s #[default]' \
+        "$c_muted" "$(window 5h "$five" "$five_reset")" "$c_surface" \
+        "$(window week "$seven" "$seven_reset")" "$tail"
+}
+
+tick() {
+    command -v curl >/dev/null 2>&1 || return 0
+    [ -r "$CREDS" ] || return 0
+    read_state
+    if [ "$(now)" -ge "$next_try" ] && { [ ! -f "$CACHE" ] || [ $(( $(now) - $(stat -c %Y "$CACHE") )) -ge "$FRESH_SECS" ]; }; then
+        setsid "$0" --refresh >/dev/null 2>&1 &   # detached: never blocks the status line
+    fi
+    local line short old
+    line=$(render) short=$(render short)
+    old=$(tmux display -p '#{@claude_usage_top}|#{@claude_usage_short}' 2>/dev/null)
+    if [ "$line|$short" != "$old" ]; then
+        tmux set -g @claude_usage_top "$line" \; set -g @claude_usage_short "$short" 2>/dev/null
+        # Pane borders do not redraw on their own; repaint every client.
+        tmux list-clients -F '#{client_name}' 2>/dev/null |
+            while IFS= read -r c; do tmux refresh-client -t "$c" 2>/dev/null; done
+    fi
+}
+
+case "${1:-}" in
+    --refresh) refresh ;;
+    --render)  render "${2:-}"; echo ;;
+    --tick|"") tick ;;
+esac
+exit 0

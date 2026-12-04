@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Battery segment for the tmux status line:  󰂀 69% 3h12m
+#
+#   discharging   level icon, percentage, time left
+#   charging      charging icon in accent2, percentage, time to full
+#   on AC, full   plug icon, percentage, dimmed
+#
+# Like the cpu/ram segment, colour means something: 20% and below on battery
+# turns the warning colour, 10% and below the alert colour, bold.
+#
+# Reads /sys/class/power_supply directly (Linux). Prints NOTHING when there is
+# no battery -- a desktop, a VM, WSL -- so the segment simply is not there.
+set -uo pipefail
+
+bat=""
+for d in /sys/class/power_supply/*; do
+    [ "$(cat "$d/type" 2>/dev/null)" = Battery ] || continue
+    [ "$(cat "$d/present" 2>/dev/null || echo 1)" = 1 ] || continue
+    # Skip peripherals (mice, headsets) that report a battery of their own.
+    [ "$(cat "$d/scope" 2>/dev/null)" = Device ] && continue
+    bat="$d"; break
+done
+[ -n "$bat" ] || exit 0
+
+pct=$(cat "$bat/capacity" 2>/dev/null) || exit 0
+status=$(cat "$bat/status" 2>/dev/null)
+
+# Time left / to full, from charge (µAh) or energy (µWh) over current/power.
+read_num() { cat "$bat/$1" 2>/dev/null || echo 0; }
+now=$(read_num charge_now) full=$(read_num charge_full) rate=$(read_num current_now)
+if [ "$now" = 0 ]; then
+    now=$(read_num energy_now) full=$(read_num energy_full) rate=$(read_num power_now)
+fi
+rate=${rate#-}   # some drivers report discharge as negative
+
+hm() {   # hours (as minutes) -> 3h12m / 45m
+    local m=$1
+    if [ "$m" -ge 60 ]; then printf '%dh%02dm' $((m / 60)) $((m % 60)); else printf '%dm' "$m"; fi
+}
+left=""
+if [ "$rate" -gt 0 ] 2>/dev/null; then
+    case "$status" in
+        Discharging) left=$(hm $(( now * 60 / rate ))) ;;
+        Charging)    [ "$full" -gt "$now" ] && left=$(hm $(( (full - now) * 60 / rate ))) ;;
+    esac
+fi
+
+IFS='|' read -r c_alert c_warn c_dim c_ok < <(tmux display -p '#{@thm_alert}|#{@thm_warn}|#{@thm_dim}|#{@thm_accent2}' 2>/dev/null)
+c_alert=${c_alert:-#f38ba8} c_warn=${c_warn:-#f9e2af} c_dim=${c_dim:-#6c7086} c_ok=${c_ok:-#a6e3a1}
+
+# Nerd Font battery icons: 10% steps from U+F007A (10%) to U+F0082 (90%),
+# U+F0079 for full.
+level_icon() {
+    local step=$(( ($1 + 5) / 10 ))
+    if   [ "$step" -ge 10 ]; then printf '\U000f0079'
+    elif [ "$step" -le 0 ];  then printf '\U000f008e'     # outline: empty
+    else printf "\\U$(printf '%08x' $(( 0xf0079 + step )))"
+    fi
+}
+
+case "$status" in
+    Charging)
+        icon=$'\U000f0084' colour="$c_ok" val="default" ;;
+    Discharging)
+        icon=$(level_icon "$pct") colour="$c_dim" val="default"
+        if   [ "$pct" -le 10 ]; then colour="$c_alert" val="$c_alert,bold"
+        elif [ "$pct" -le 20 ]; then colour="$c_warn"  val="$c_warn"
+        fi ;;
+    *)  # Full / Not charging: on AC, nothing to watch
+        icon=$'\U000f06a5' colour="$c_dim" val="$c_dim" ;;
+esac
+
+printf '#[fg=%s]%s #[fg=%s]%d%%#[nobold]' "$colour" "$icon" "$val" "$pct"
+[ -n "$left" ] && printf ' #[fg=%s]%s' "$c_dim" "$left"
+printf '  '

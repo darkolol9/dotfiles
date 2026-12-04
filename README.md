@@ -29,6 +29,7 @@ without one they render as boxes.
 | `home/.local/bin/tmux-resurrect-save` | single-flight wrapper around resurrect's save |
 | `home/.local/bin/tmux-copy` | clipboard shim: X11 / Wayland / macOS / WSL |
 | `home/.local/bin/tmux-theme` | colour theme switcher |
+| `home/.local/bin/tmux-battery` | battery segment for the status bar |
 | `home/.local/bin/tmux-toast` | on-screen notifications you can jump from |
 | `home/.config/tmux/themes/` | theme palettes |
 | `home/.config/tmux/theme.tmux` | applies the active palette to tmux's style options |
@@ -56,8 +57,11 @@ rebuilds the clones from them.
   icon in copy mode. A mouse icon shows when mouse mode is on.
 - **Window tabs.** The active window is a pill; zoomed windows show a zoom icon,
   and windows that rang the bell show a bell.
-- **Right**: the Claude alert and usage segments (only when there is something
-  to show), CPU and RAM (coloured only when high), date and time, and the host.
+- **Right**: the Claude alert (only when there is something to show), CPU and
+  RAM (coloured only when high), battery, date and time, and the host.
+- **Battery** (`tmux-battery`): level icon, percentage and time left; charging
+  shows a charging icon and time to full, on AC and full a dimmed plug. 20% and
+  below turns amber, 10% red. Absent on machines without a battery.
 
 ## Session manager
 
@@ -228,38 +232,44 @@ make; tmux-toast -k done -t "$TMUX_PANE" "build finished"
 `-k` is `done`, `waiting` or `info` (the colour), `-s` overrides the duration;
 `@toast_seconds` in `.tmux.conf` sets the default.
 
-## Claude usage segment
+## Claude usage, at the top of the window
 
-The status bar shows Claude Code rate limits as
-`claude  session 18% (1h22m)  week 8% (1d6h)` -- the 5-hour session window and
-the weekly one, each with the time until it next resets.
+Claude Code rate limits are always on screen, right-aligned in the top border
+of each window's top-right pane:
 
-The countdown is omitted rather than shown negative when a reset time is missing
-or already past, so a stale cache degrades to bare percentages.
+```
+──── 󰚩 claude  5h ━━━━━━──── 42% ↻ 2h13m  │  week ━━━━━━━━── 87% ↻ 3d4h ──
+```
 
-Colour is a signal rather than decoration: a normal number renders in the bar's
-own foreground, 50% and above turns amber, 80% and above red and bold. So
-anything coloured in this segment means something.
+the 5-hour session window and the weekly one, each with a meter, the
+percentage and the time until it resets. Meters are accent2 below 50%, amber
+from 50% and red from 80%. A pane narrower than 110 columns gets the compact
+form, `󰚩 5h 42% · wk 87%`.
 
-It is deliberately not a filled block. The hostname block beside it is
-`bg=#a6e3a1`, and an "all is well" green block rendered next to it merged into
-one continuous green bar with no visible boundary.
+**Last known value, always.** When a fetch fails, the previous numbers stay up
+with their age in the warning colour -- `rate-limited · last known 48m ago`
+-- instead of disappearing. A window whose reset time has passed shows `reset`,
+since its old number no longer applies.
 
-It appears **only when the data is really there**. `claude` not installed, no
-`~/.claude/.credentials.json`, no `curl`, a failed or unparsable fetch, or a
-cache older than 15 minutes all render an empty string, so the segment vanishes
-instead of showing an error or a misleading zero.
+**Backoff.** The usage endpoint rate-limits (HTTP 429). A good fetch is reused
+for 5 minutes; each consecutive failure doubles the wait (5m, 10m, 20m, 40m,
+capped at 1h), and a longer `Retry-After` is respected. The previous version
+retried every status tick while its cache was stale, which kept the endpoint
+rate-limiting it indefinitely -- and then hid the segment because the cache was
+old.
+
+How it is wired: the bottom bar runs `tmux-claude-usage --tick` every
+`status-interval`. That prints nothing; it kicks a detached refresh when one is
+due and renders the line into the `@claude_usage_top` / `@claude_usage_short`
+options, which `pane-border-format` pulls in. Pane borders do not redraw on
+their own, so clients are repainted -- only when the line actually changed.
+`pane-border-status top` also gives each pane in a split window a label: its
+index and running command.
 
 Data comes from `GET api.anthropic.com/api/oauth/usage` using the OAuth token
-Claude Code already stores -- the same endpoint `/usage` uses -- read directly,
-with no dependency on any other project. The token is passed to curl through a
-stdin config file so it never appears in `argv`, and the cache holds nothing but
-the two integers.
-
-The status line re-runs the script every `status-interval`, so it never makes
-the network call inline: it serves a cache (refreshed in the background when
-older than 2 minutes) and prints nothing on a tick that has no cache yet, so the
-segment simply appears a tick later.
+Claude Code already stores -- the same endpoint `/usage` uses. The token is
+passed to curl through a stdin config file so it never appears in `argv`, and
+the cache holds nothing but the numbers, reset times and fetch time.
 
 ## Why tmux-resurrect-save exists
 
