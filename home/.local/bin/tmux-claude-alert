@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Claude Code activity alert: a tmux status segment plus a sound, raised when
+# Claude Code activity alert: a tmux status segment, a sound and an on-screen
+# toast (tmux-toast: Enter jumps to the pane, Esc dismisses), raised when
 # Claude finishes a turn or needs an answer, and cleared when you reply.
 #
 # Driven by Claude Code hooks in ~/.claude/settings.json:
@@ -49,6 +50,11 @@ raise() {
     printf '%s\n%s\n%s\n' "$kind" "$(date +%s)" "$where" > "$STATE.tmp" &&
         mv "$STATE.tmp" "$STATE"
     play "$kind"
+    # And on screen, with Enter to jump there. TMUX_PANE is the pane Claude runs
+    # in (inherited by the hook); outside tmux there is nowhere to jump.
+    local title='Claude finished'
+    [ "$kind" = waiting ] && title='Claude is waiting for you'
+    "$(dirname "$0")/tmux-toast" -k "$kind" ${TMUX_PANE:+-t "$TMUX_PANE"} "$title" >/dev/null 2>&1 || true
     # Repaint now instead of waiting up to status-interval for the next tick.
     tmux refresh-client -S 2>/dev/null || true
 }
@@ -66,13 +72,18 @@ esac
 [ -n "${kind:-}" ] && [ -n "${when:-}" ] || exit 0
 [ $(( $(date +%s) - when )) -lt "$MAX_AGE" ] || exit 0
 
+# Colours come from the active tmux theme's palette (see tmux-theme), with the
+# Catppuccin values as a fallback outside tmux. One tmux call for all of them.
+IFS='|' read -r c_alert c_warn c_dim c_ok < <(tmux display -p '#{@thm_alert}|#{@thm_warn}|#{@thm_dim}|#{@thm_accent2}' 2>/dev/null)
+c_alert=${c_alert:-#f38ba8} c_warn=${c_warn:-#f9e2af} c_dim=${c_dim:-#6c7086} c_ok=${c_ok:-#a6e3a1}
+
 case "$kind" in
-    waiting) colour='#f38ba8'; label='waiting for you' ;;
-    done)    colour='#a6e3a1'; label='done' ;;
+    waiting) colour="$c_alert"; label='waiting for you' ;;
+    done)    colour="$c_ok"; label='done' ;;
     *) exit 0 ;;
 esac
 
 suffix=""
-[ -n "${where:-}" ] && suffix=" #[fg=#6c7086]${where:0:24}"
-printf '#[bg=#1e1e2e,fg=%s,bold] * claude %s#[nobold]%s#[default,bg=#1e1e2e] ' \
+[ -n "${where:-}" ] && suffix=" #[fg=${c_dim}]${where:0:24}"
+printf '#[bg=default,fg=%s,bold] * claude %s#[nobold]%s#[default] ' \
        "$colour" "$label" "$suffix"

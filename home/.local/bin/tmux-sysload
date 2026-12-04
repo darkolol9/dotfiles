@@ -57,13 +57,18 @@ ram=$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
 
 # Same convention as the claude segment: colour means something. Normal renders
 # in the bar's own foreground; only a number worth looking at takes colour.
+# Colours come from the active tmux theme's palette (see tmux-theme), with the
+# Catppuccin values as a fallback outside tmux. One tmux call for all of them.
+IFS='|' read -r c_alert c_warn c_dim c_ok < <(tmux display -p '#{@thm_alert}|#{@thm_warn}|#{@thm_dim}|#{@thm_accent2}' 2>/dev/null)
+c_alert=${c_alert:-#f38ba8} c_warn=${c_warn:-#f9e2af} c_dim=${c_dim:-#6c7086} c_ok=${c_ok:-#a6e3a1}
+
 style() {
-    if   [ "$1" -ge 90 ]; then printf '#f38ba8,bold'
-    elif [ "$1" -ge 70 ]; then printf '#f9e2af'
-    else                       printf '#cdd6f4'
+    if   [ "$1" -ge 90 ]; then printf '%s,bold' "$c_alert"
+    elif [ "$1" -ge 70 ]; then printf '%s' "$c_warn"
+    else                       printf 'default'
     fi
 }
 
-dim='#6c7086'
-printf '#[bg=#1e1e2e,fg=%s] cpu #[fg=%s]%d%%#[default,bg=#1e1e2e,fg=%s]  ram #[fg=%s]%d%%#[default,bg=#1e1e2e] ' \
+dim="$c_dim"
+printf '#[bg=default,fg=%s] cpu #[fg=%s]%d%%#[default,fg=%s]  ram #[fg=%s]%d%%#[default] ' \
        "$dim" "$(style "$cpu")" "$cpu" "$dim" "$(style "$ram")" "$ram"

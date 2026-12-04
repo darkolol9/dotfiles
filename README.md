@@ -25,6 +25,7 @@ The prefix is `Ctrl-Space`.
 | `home/.local/bin/tmux-resurrect-save` | single-flight wrapper around resurrect's save |
 | `home/.local/bin/tmux-copy` | clipboard shim: X11 / Wayland / macOS / WSL |
 | `home/.local/bin/tmux-theme` | colour theme switcher |
+| `home/.local/bin/tmux-toast` | on-screen notifications you can jump from |
 | `home/.config/tmux/themes/` | theme palettes |
 | `home/.config/tmux/theme.tmux` | applies the active palette to tmux's style options |
 | `home/.config/systemd/user/tmux.service` | starts a detached server at boot |
@@ -166,6 +167,42 @@ does not leave the bar stuck.
 
 **Syncing this to another machine** needs the three hook entries added to that
 machine's `~/.claude/settings.json`; only the tmux side lives here.
+
+## Toasts
+
+When Claude finishes or needs an answer, a toast also pops up in the top-right
+corner of every attached client, for 8 seconds:
+
+```
+╭─ needs you ──────────────────────────────────────╮
+│ ? Claude is waiting for you                   7s │
+│   api-server · 2:claude                          │
+│   ⏎ go   esc dismiss                             │
+╰──────────────────────────────────────────────────╯
+```
+
+| key | action |
+| --- | --- |
+| `Enter` | go to that pane (switches session, window and pane) |
+| `Esc` | dismiss |
+| anything else | dismiss, and the key goes through to your pane |
+| `prefix + j` | later, after the toast is gone: jump to the latest one |
+
+tmux popups take the keyboard while open, so a toast that lands mid-typing must
+not eat what you type: other keys close it and are forwarded, along with
+anything typed right behind them, and every key in the first ~0.35s is
+forwarded without closing it, since nobody has read it yet. A client already
+looking at the pane in question gets no toast. A newer toast arriving while one
+is up replaces it in place.
+
+`tmux-toast` is generic, so anything can raise one:
+
+```sh
+make; tmux-toast -k done -t "$TMUX_PANE" "build finished"
+```
+
+`-k` is `done`, `waiting` or `info` (the colour), `-s` overrides the duration;
+`@toast_seconds` in `.tmux.conf` sets the default.
 
 ## Claude usage segment
 
