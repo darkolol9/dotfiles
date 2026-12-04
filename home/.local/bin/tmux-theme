@@ -112,27 +112,29 @@ preview() {
     sed -n '1s/^# *//p' "$f"
     echo
 
-    # A mock of the real status bar.
-    printf '%s%s%s %s%s %s%s%s cpu %s12%%%s  ram %s%s74%%%s ' \
-        "$(bg "$A")" "$(fg "$B")" "$BOLD" "$I" "main" "$R" "$(bg "$B")" "$(fg "$D")" \
-        "$(fg "$F")" "$(fg "$D")" "$(bg "$B")" "$(fg "$W")" "$(fg "$D")"
-    printf '%s%s 1 %szsh %s- ' "$R$(bg "$B")" "$(fg "$M")" "$(fg "$F")$Y" "$(fg "$M")"
-    printf '%s%s 2 %snvim * %s\n' "$(bg "$A")" "$(fg "$B")" "$Y" "$R"
-    # Right side, with the prefix key held.
-    printf '%s %s PREFIX %s . %s host %s 12:34 %s\n' \
-        "$(bg "$B")" "$(bg "$AL")$(fg "$B")" "$(bg "$B")$(fg "$F")" \
-        "$(bg "$A2")$(fg "$B")" "$(bg "$B")$(fg "$F")" "$R"
+    # A mock of the real status bar: session pill, window tabs, right side.
+    local LC=$'\ue0b6' RC=$'\ue0b4' TI=$'\uebc8' KBD=$'\U000f030c' CP=$'\U000f018f'
+    [ -n "$I" ] && TI="$I"
+    pill() { printf '%s%s%s%s%s %s%s%s%s%s' "$R$(bg "$B")$(fg "$1")" "$LC" "$(bg "$1")$(fg "$B")$BOLD" "$2" "" "$3" "$R$(bg "$B")$(fg "$1")" "$RC" "$R" ""; }
+    printf '%s %s' "$(pill "$A" "$TI" main)" "$(bg "$B")"
+    printf '%s 1 %s%szsh ' "$(fg "$D")" "$(fg "$M")" "$Y"
+    printf '%s%s%s%s2 %s%snvim%s%s%s' "$(fg "$S")" "$LC" "$(bg "$S")$(fg "$A")$BOLD" "" "$(fg "$F")" "$Y" "$R$(bg "$B")" "$(fg "$S")" "$RC"
+    printf '%s 3 %s%slogs %s' "$(fg "$D")" "$(fg "$M")" "$Y" "$R"
+    echo
+    printf '%s%s 12%%  %s󰍛 %s74%%  %sFri 04 Dec %s%s15:25 %s%s\n' "$(bg "$B")$(fg "$D")" $'\uf4bc' "$(fg "$D")" "$(fg "$W")" "$(fg "$D")" "$(fg "$F")" "$BOLD" "$R" \
+        "$(pill "$A2" $'\U000f048b' host)"
+    printf '%s %sprefix held   %s %scopy mode%s\n' "$(pill "$AL" "$KBD" main)" "$(fg "$D")" "$(pill "$A2" "$CP" main)" "$(fg "$D")" "$R"
     echo
 
     # Panes: an inactive one and the focused one, with its flash tint.
     local w=18 line
     printf -v line '%*s' "$w" ''
-    printf '%s┌%s┐%s┌%s┐%s\n' "$(fg "$S")" "${line// /─}" "$(fg "$A")" "${line// /─}" "$R"
+    printf '%s╭%s╮%s╭%s╮%s\n' "$(fg "$S")" "${line// /─}" "$(fg "$A")" "${line// /─}" "$R"
     printf '%s│%s%-*s%s│%s│%s%-*s%s│%s\n' "$(fg "$S")" "$(fg "$F")" "$w" ' $ irb' "$(fg "$S")" \
         "$(fg "$A")" "$(bg "$FL")$(fg "$F")" "$w" ' > focused pane' "$R$(fg "$A")" "$R"
     printf '%s│%s%-*s%s│%s│%s%-*s%s│%s\n' "$(fg "$S")" "$(fg "$D")" "$w" ' => nil' "$(fg "$S")" \
         "$(fg "$A")" "$(bg "$FL")$(fg "$F")" "$w" '' "$R$(fg "$A")" "$R"
-    printf '%s└%s┘%s└%s┘%s\n' "$(fg "$S")" "${line// /─}" "$(fg "$A")" "${line// /─}" "$R"
+    printf '%s╰%s╯%s╰%s╯%s\n' "$(fg "$S")" "${line// /─}" "$(fg "$A")" "${line// /─}" "$R"
     echo
     printf '%s%s copy-mode selection %s  %s%s message line %s\n' \
         "$(bg "$A")" "$(fg "$B")" "$R" "$(bg "$S")" "$(fg "$F")" "$R"
@@ -153,10 +155,16 @@ pick() {
     command -v fzf >/dev/null || { list; exit 0; }
     local self choice
     self="$(command -v "$0" || echo "$0")"
-    choice="$(names | fzf --reverse --height=60% --border=rounded \
-        --border-label=' tmux theme ' --prompt='theme > ' \
-        --header="current: $(current)    enter apply  esc cancel" \
-        --preview="'$self' --preview {}" --preview-window='right,62%,border-left')" || exit 0
+    local f t_fg t_muted t_dim t_acc t_surf
+    f="$(path_of "$(current)")"; [ -f "$f" ] || f="$THEMES/catppuccin-mocha.conf"
+    t_fg=$(role "$f" fg) t_muted=$(role "$f" muted) t_dim=$(role "$f" dim) t_acc=$(role "$f" accent) t_surf=$(role "$f" surface)
+    choice="$(names | fzf --layout=reverse --style=full:rounded --highlight-line \
+        --input-label=" $(printf '\ue22b') tmux theme " --preview-label=' preview ' \
+        --prompt=' ' --ghost="current: $(current)" --pointer='▌' --info=inline-right \
+        --footer="⏎ apply   esc cancel" --footer-border=line \
+        --color="fg:$t_muted,fg+:$t_fg,bg:-1,bg+:$t_surf,hl:$t_acc,hl+:$t_acc,border:$t_surf,label:$t_acc:bold" \
+        --color="prompt:$t_acc,pointer:$t_acc,info:$t_dim,ghost:$t_dim,footer:$t_dim,query:$t_fg" \
+        --preview="'$self' --preview {}" --preview-window='right,70%')" || exit 0
     [ -n "$choice" ] && switch_to "$choice"
 }
 

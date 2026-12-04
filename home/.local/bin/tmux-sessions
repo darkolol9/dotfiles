@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # tmux-sessions — interactive tmux session manager (fzf)
 #
+#   Enter    switch to (attach, if outside tmux) the session under the cursor
 #   Tab      mark / unmark a session for a bulk action
 #   Ctrl-A   mark every session       Ctrl-O  unmark every session
 #   Ctrl-X   kill every marked session (or the one under the cursor)
-#   Enter    switch to (attach, if outside tmux) the session under the cursor
 #   Ctrl-N   create a new session
 #   Ctrl-R   rename the session under the cursor
 #   Ctrl-T   toggle the preview pane
 #   Esc      quit, changing nothing
 #
+# Sessions are listed most recently used first, with the one you are in last,
+# so the cursor starts on the session you were in before: Enter flips back.
+#
 # Internal subcommands (--list/--preview/--kill/--new/--rename) exist so the
-# fzf key bindings can call back into this same script.
+# fzf key bindings can call back into this same script. `--from NAME` tells it
+# which session the popup was opened from (tmux passes #{client_session}).
 
 set -uo pipefail
 
@@ -22,37 +26,113 @@ SEP=':'
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SELF="$(cd "$(dirname "$SELF")" && pwd)/$(basename "$SELF")";; esac
 
+FROM="${TMUX_SESSIONS_FROM:-}"
+if [ "${1:-}" = "--from" ]; then FROM="${2:-}"; shift 2; fi
+[ -z "$FROM" ] && [ -n "${TMUX:-}" ] && FROM="$(tmux display -p '#S' 2>/dev/null)"
+export TMUX_SESSIONS_FROM="$FROM"
+
+# ---- colours: the active tmux theme, as truecolor escapes ---------------------
+IFS='|' read -r T_BG T_FG T_SURFACE T_MUTED T_DIM T_ACCENT T_ACCENT2 T_ALERT < <(
+    tmux display -p '#{@thm_bg}|#{@thm_fg}|#{@thm_surface}|#{@thm_muted}|#{@thm_dim}|#{@thm_accent}|#{@thm_accent2}|#{@thm_alert}' 2>/dev/null)
+T_BG=${T_BG:-#1e1e2e} T_FG=${T_FG:-#cdd6f4} T_SURFACE=${T_SURFACE:-#45475a} T_MUTED=${T_MUTED:-#a6adc8}
+T_DIM=${T_DIM:-#6c7086} T_ACCENT=${T_ACCENT:-#89b4fa} T_ACCENT2=${T_ACCENT2:-#a6e3a1} T_ALERT=${T_ALERT:-#f38ba8}
+
+esc() { printf '\033[38;2;%d;%d;%dm' "0x${1:1:2}" "0x${1:3:2}" "0x${1:5:2}"; }
+C_FG=$(esc "$T_FG") C_MUTED=$(esc "$T_MUTED") C_DIM=$(esc "$T_DIM")
+C_ACCENT=$(esc "$T_ACCENT") C_ACCENT2=$(esc "$T_ACCENT2")
+B=$'\033[1m' R=$'\033[0m'
+
+# An icon for whatever is running in a pane (Nerd Font).
+icon_for() {
+    case "$1" in
+        nvim|vim|vi)            printf '\ue62b' ;;
+        zsh|bash|fish|sh)       printf '\uf489' ;;
+        claude)                 printf '\U000f06a9' ;;
+        git|lazygit|tig)        printf '\ue702' ;;
+        python*|ipython)        printf '\ue73c' ;;
+        node|npm|pnpm|yarn|bun|deno) printf '\ue718' ;;
+        ruby|irb|rails|bundle)  printf '\ue739' ;;
+        ssh|mosh)               printf '\U000f08c0' ;;
+        htop|btop|top)          printf '\U000f04c5' ;;
+        docker|podman)          printf '\uf308' ;;
+        man|less|more)          printf '\U000f0219' ;;
+        *)                      printf '\uf120' ;;
+    esac
+}
+
+ago() {   # seconds -> "now" / "5m" / "3h" / "2d"
+    local s=$1
+    if   [ "$s" -lt 60 ];    then printf 'now'
+    elif [ "$s" -lt 3600 ];  then printf '%dm' $((s / 60))
+    elif [ "$s" -lt 86400 ]; then printf '%dh' $((s / 3600))
+    else                          printf '%dd' $((s / 86400))
+    fi
+}
+
+# Left-justify to $2 columns by characters: printf's %-Ns pads by bytes, and
+# "…" or a non-ASCII session name would push the columns after it out of line.
+pad() { local n=$(( $2 - ${#1} )); printf '%s%*s' "$1" $(( n > 0 ? n : 0 )) ''; }
+
+tildify() { local p="$1"; [ "${p#"$HOME"}" != "$p" ] && p="~${p#"$HOME"}"; printf '%s' "$p"; }
+
 _list() {
-    tmux list-sessions \
-        -F "#{session_name}${SEP}#{session_windows}${SEP}#{?session_attached,1,0}" 2>/dev/null |
-    sort -f |
-    awk -F"$SEP" -v sep="$SEP" '
-        BEGIN { blue="\033[38;5;111m"; green="\033[38;5;150m"
-                dim="\033[38;5;243m"; reset="\033[0m" }
-        {
-            mark = ($3 == "1") ? green "*" : dim "."
-            printf "%s%s %s %s%-32s%s%3d win%s\n",
-                   $1, sep, mark reset, blue, $1, dim, $2, reset
-        }'
+    local now name wins attached activity last path mark nm age
+    now=$(date +%s)
+    tmux list-sessions -F "#{session_last_attached}${SEP}#{session_name}${SEP}#{session_windows}${SEP}#{session_attached}${SEP}#{session_activity}${SEP}#{pane_current_path}" 2>/dev/null |
+    sort -t"$SEP" -k1,1nr |
+    while IFS="$SEP" read -r last name wins attached activity path; do
+        if [ "$name" = "$FROM" ]; then
+            mark="${C_ACCENT}●"  nm="${C_FG}${B}"           # you are here
+        elif [ "$attached" -gt 0 ]; then
+            mark="${C_ACCENT2}●" nm="${C_FG}"               # open in another client
+        else
+            mark="${C_DIM}○"     nm="${C_FG}"
+        fi
+        age=$(ago $(( now - activity )))
+        path=$(tildify "$path")
+        [ "${#path}" -gt 22 ] && path="…${path: -21}"
+        # current session last, so the cursor starts on the previous one
+        printf '%d%s%s%s %b %s%s%s %s\uf2d0 %-3s%s%s%s%3s%s\n' \
+            "$([ "$name" = "$FROM" ] && echo 1 || echo 0)" "$SEP" "$name" "$SEP" \
+            "$mark$R" "$nm" "$(pad "$name" 18)" "$R" "$C_DIM" "$wins" "$C_MUTED" "$(pad "$path" 23)" "$C_DIM" "$age" "$R"
+    done | sort -t"$SEP" -s -k1,1n | cut -d"$SEP" -f2-
 }
 
 # $1 is the raw session name. "=" makes the target an exact match, so a session
 # named "7" is never confused with "7x" by tmux's prefix matching.
 _preview() {
-    local s="$1"
+    local s="$1" lines="${FZF_PREVIEW_LINES:-30}" now created attached wins state
     [ -z "$s" ] && return 0
-    printf '\033[38;5;111mwindows\033[0m\n'
-    tmux list-windows -t "=$s" \
-        -F '  #{window_index}: #{window_name}#{?window_active, <,}  #{pane_current_command}  #{pane_current_path}' 2>/dev/null
-    printf '\n\033[38;5;111mactive pane\033[0m\n'
+    now=$(date +%s)
+    IFS="$SEP" read -r created attached wins < <(tmux display -p -t "=$s:" \
+        "#{session_created}${SEP}#{session_attached}${SEP}#{session_windows}" 2>/dev/null) || return 0
+    state="detached"; [ "${attached:-0}" -gt 0 ] && state="attached"
+    [ "$s" = "$FROM" ] && state="you are here"
+
+    printf ' %s%s\uebc8  %s%s\n' "$C_ACCENT" "$B" "$s" "$R"
+    local born; born=$(ago $((now - created))); [ "$born" = now ] && born="just now" || born="$born ago"
+    printf ' %s%s window%s · created %s · %s%s\n\n' "$C_DIM" "$wins" "$([ "$wins" = 1 ] || echo s)" "$born" "$state" "$R"
+
+    local idx name cmd path active n=0
+    while IFS="$SEP" read -r idx name cmd path active; do
+        n=$((n + 1))
+        if [ "$active" = 1 ]; then
+            printf ' %s▌%s%s %2s  %s  %-16s%s %s%s%s\n' "$C_ACCENT" "$R" "$C_ACCENT$B" "$idx" "$(icon_for "$cmd")" "$name" "$R" "$C_MUTED" "$(tildify "$path")" "$R"
+        else
+            printf '  %s%2s  %s%s  %-16s%s %s%s%s\n' "$C_DIM" "$idx" "$C_MUTED" "$(icon_for "$cmd")" "$name" "$R" "$C_DIM" "$(tildify "$path")" "$R"
+        fi
+    done < <(tmux list-windows -t "=$s" -F \
+        "#{window_index}${SEP}#{window_name}${SEP}#{pane_current_command}${SEP}#{pane_current_path}${SEP}#{window_active}" 2>/dev/null)
+
+    printf '\n %s── active pane %s%s\n' "$C_DIM" "$(printf '─%.0s' $(seq 1 40))" "$R"
     # Drop the pane's trailing blank lines, otherwise a fresh shell previews
-    # as an empty box.
+    # as an empty box. Then keep only what fits under the window list.
     # "=$s:" -- the trailing colon makes this a pane target (the active pane of
     # the session's current window); bare "=$s" is a session target and fails here.
     tmux capture-pane -ep -t "=$s:" 2>/dev/null |
         awk '{ line[NR] = $0; if (NF) last = NR }
-             END { for (i = 1; i <= last; i++) print "  " line[i] }' |
-        tail -n 40
+             END { for (i = 1; i <= last; i++) print " " line[i] }' |
+        tail -n $(( lines - n - 5 > 3 ? lines - n - 5 : 3 ))
 }
 
 # tmux-resurrect/continuum restore whatever is in the most recent save file.
@@ -128,19 +208,21 @@ if ! tmux list-sessions >/dev/null 2>&1; then
     exit 0
 fi
 
-# Popup colours follow the active tmux theme (see tmux-theme).
-IFS='|' read -r c_surface c_accent c_alert c_ok c_dim < <(tmux display -p '#{@thm_surface}|#{@thm_accent}|#{@thm_alert}|#{@thm_accent2}|#{@thm_dim}' 2>/dev/null)
+key() { printf '%s%s%s %s%s%s' "$C_ACCENT" "$1" "$R" "$C_DIM" "$2" "$R"; }
+footer="$(key ⏎ switch)  $(key ⇥ mark)  $(key ^x kill)  $(key ^n new)  $(key ^r rename)  $(key ^t preview)"
 
 selection=$(
-    _list | fzf --ansi --multi --cycle --info=inline \
-        --delimiter="$SEP" --with-nth=2.. \
-        --layout=reverse --border=rounded --border-label=' tmux sessions ' \
-        --prompt='session > ' --pointer='>' --marker='+' \
-        --color="border:${c_surface:-#45475a},label:${c_accent:-#89b4fa},prompt:${c_accent:-#89b4fa},pointer:${c_alert:-#f38ba8},marker:${c_ok:-#a6e3a1},header:${c_dim:-#6c7086}" \
-        --header='tab mark  ctrl-a mark all  ctrl-o unmark all  ctrl-x kill marked
-enter switch  ctrl-n new  ctrl-r rename  ctrl-t preview' \
+    _list | fzf --ansi --multi --cycle --style=full:rounded --layout=reverse \
+        --delimiter="$SEP" --with-nth=2.. --tiebreak=index \
+        --input-label=" $(printf '\uebc8') sessions " --preview-label=' preview ' \
+        --prompt=' ' --ghost='type to filter' --pointer='▌' --marker='┃' \
+        --highlight-line --info=inline-right \
+        --footer="$footer" --footer-border=line \
+        --color="fg:$T_MUTED,fg+:$T_FG,bg:-1,bg+:$T_SURFACE,hl:$T_ACCENT,hl+:$T_ACCENT:bold" \
+        --color="border:$T_SURFACE,label:$T_ACCENT:bold,prompt:$T_ACCENT,pointer:$T_ACCENT,marker:$T_ACCENT2" \
+        --color="info:$T_DIM,ghost:$T_DIM,footer:$T_DIM,spinner:$T_ACCENT,query:$T_FG" \
         --preview="'$SELF' --preview {1}" \
-        --preview-window='right,52%,border-left' \
+        --preview-window='right,50%' \
         --bind="ctrl-x:execute('$SELF' --kill {+1})+clear-selection+reload('$SELF' --list)" \
         --bind='ctrl-a:select-all' \
         --bind='ctrl-o:deselect-all' \

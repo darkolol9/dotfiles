@@ -16,6 +16,10 @@ one of our symlinks is renamed to `*.backup.<timestamp>` rather than clobbered.
 
 The prefix is `Ctrl-Space`.
 
+The status bar and pickers use Nerd Font icons and rounded caps, so the terminal
+needs a [Nerd Font](https://www.nerdfonts.com/) (JetBrainsMono Nerd Font here);
+without one they render as boxes.
+
 ## What is tracked
 
 | path | what it is |
@@ -37,13 +41,33 @@ and is gitignored. Sessions stay machine-local by design; only configuration
 syncs. Those files also record the full command line and working directory of
 every pane, which is not something to push to a remote.
 
-**Plugin code.** `~/.tmux/plugins/` is four separate git clones that TPM owns.
+**Plugin code.** `~/.tmux/plugins/` is separate git clones that TPM owns.
 The portable part is the `set -g @plugin` lines in `.tmux.conf`; `prefix + I`
 rebuilds the clones from them.
 
+## Status bar
+
+```
+( main)  1 :zsh ( 2 :nvim )  3 :logs          12%  󰍛 43%  Fri 04 Dec 15:25 (󰒋 host)
+```
+
+- **Session pill**, left. It doubles as the mode indicator: it turns the alert
+  colour with a keyboard icon while the prefix is held, and accent2 with a copy
+  icon in copy mode. A mouse icon shows when mouse mode is on.
+- **Window tabs.** The active window is a pill; zoomed windows show a zoom icon,
+  and windows that rang the bell show a bell.
+- **Right**: the Claude alert and usage segments (only when there is something
+  to show), CPU and RAM (coloured only when high), date and time, and the host.
+
 ## Session manager
 
-`prefix + s` opens an fzf picker in a popup.
+`prefix + s` opens an fzf picker in a popup. Each row shows whether the session
+is the one you are in (●, accent), open in another client (●, accent2) or idle
+(○), its window count, working directory and how long since it was last used.
+Sessions are listed most recently used first, with yours last, so the cursor
+starts on the one you were in before and `Enter` flips straight back. The
+preview lists its windows with an icon for what each is running, then the live
+contents of the active pane.
 
 | key | action |
 | --- | --- |

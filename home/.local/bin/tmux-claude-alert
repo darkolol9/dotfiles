@@ -74,16 +74,17 @@ esac
 
 # Colours come from the active tmux theme's palette (see tmux-theme), with the
 # Catppuccin values as a fallback outside tmux. One tmux call for all of them.
-IFS='|' read -r c_alert c_warn c_dim c_ok < <(tmux display -p '#{@thm_alert}|#{@thm_warn}|#{@thm_dim}|#{@thm_accent2}' 2>/dev/null)
-c_alert=${c_alert:-#f38ba8} c_warn=${c_warn:-#f9e2af} c_dim=${c_dim:-#6c7086} c_ok=${c_ok:-#a6e3a1}
+IFS='|' read -r c_alert c_warn c_dim c_ok c_bg < <(tmux display -p '#{@thm_alert}|#{@thm_warn}|#{@thm_dim}|#{@thm_accent2}|#{@thm_bg}' 2>/dev/null)
+c_alert=${c_alert:-#f38ba8} c_warn=${c_warn:-#f9e2af} c_dim=${c_dim:-#6c7086} c_ok=${c_ok:-#a6e3a1} c_bg=${c_bg:-#1e1e2e}
 
 case "$kind" in
-    waiting) colour="$c_alert"; label='waiting for you' ;;
-    done)    colour="$c_ok"; label='done' ;;
+    waiting) colour="$c_alert"; label='󰂞 claude needs you' ;;
+    done)    colour="$c_ok"; label='󰄬 claude done' ;;
     *) exit 0 ;;
 esac
 
 suffix=""
 [ -n "${where:-}" ] && suffix=" #[fg=${c_dim}]${where:0:24}"
-printf '#[bg=default,fg=%s,bold] * claude %s#[nobold]%s#[default] ' \
-       "$colour" "$label" "$suffix"
+# A pill, like the session one: the one thing on the right worth a glance.
+printf '#[fg=%s]#[fg=%s,bg=%s,bold]%s#[fg=%s,bg=%s,nobold]%s  ' \
+       "$colour" "$c_bg" "$colour" "$label" "$colour" "$c_bg" "$suffix"

@@ -20,9 +20,11 @@ set -gF  pane-border-style           'fg=#{@thm_surface}'
 set -gF  pane-active-border-style    'fg=#{@thm_accent}'
 
 set -gF  status-style                'fg=#{@thm_fg},bg=#{@thm_bg}'
-setw -gF window-status-current-style 'fg=#{@thm_bg},bg=#{@thm_accent}'
+# The active tab draws its own pill; its base must be the bar, so the
+# rounded caps sit on the bar colour.
+setw -gF window-status-current-style 'fg=#{@thm_fg},bg=#{@thm_bg}'
 setw -gF window-status-style         'fg=#{@thm_muted},bg=#{@thm_bg}'
-setw -gF window-status-bell-style    'fg=#{@thm_bg},bg=#{@thm_alert},bold'
+setw -gF window-status-bell-style    'fg=#{@thm_alert},bg=#{@thm_bg},bold'
 
 set -gF  message-style               'fg=#{@thm_fg},bg=#{@thm_surface}'
 set -gF  message-command-style       'fg=#{@thm_fg},bg=#{@thm_surface}'
@@ -30,6 +32,7 @@ set -gF  message-command-style       'fg=#{@thm_fg},bg=#{@thm_surface}'
 set -gF  menu-style                  'fg=#{@thm_fg},bg=#{@thm_bg}'
 set -gF  menu-selected-style         'fg=#{@thm_bg},bg=#{@thm_accent}'
 set -gF  menu-border-style           'fg=#{@thm_accent}'
+set -gF  popup-style                 'fg=#{@thm_fg},bg=#{@thm_bg}'
 set -gF  popup-border-style          'fg=#{@thm_accent}'
 
 # Read by tmux-pane-flash each time focus moves.

@@ -70,5 +70,5 @@ style() {
 }
 
 dim="$c_dim"
-printf '#[bg=default,fg=%s] cpu #[fg=%s]%d%%#[default,fg=%s]  ram #[fg=%s]%d%%#[default] ' \
+printf '#[fg=%s] #[fg=%s]%d%%  #[fg=%s,nobold]󰍛 #[fg=%s]%d%%#[nobold]  ' \
        "$dim" "$(style "$cpu")" "$cpu" "$dim" "$(style "$ram")" "$ram"

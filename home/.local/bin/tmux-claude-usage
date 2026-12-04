@@ -105,9 +105,9 @@ until_reset() {
     diff=$(( target - now ))
     [ "$diff" -gt 0 ] || return 0
     d=$(( diff / 86400 )); h=$(( diff % 86400 / 3600 )); m=$(( diff % 3600 / 60 ))
-    if   [ "$d" -gt 0 ]; then printf ' (%dd%dh)' "$d" "$h"
-    elif [ "$h" -gt 0 ]; then printf ' (%dh%dm)' "$h" "$m"
-    else                      printf ' (%dm)' "$m"
+    if   [ "$d" -gt 0 ]; then printf ' ↻%dd%dh' "$d" "$h"
+    elif [ "$h" -gt 0 ]; then printf ' ↻%dh%dm' "$h" "$m"
+    else                      printf ' ↻%dm' "$m"
     fi
 }
 
@@ -132,6 +132,7 @@ elif [ "$worst" -ge 50 ]; then value="$c_warn"; emphasis=''
 else                           value='default'; emphasis=''
 fi
 
-printf '#[bg=default,fg=%s] claude  session #[fg=%s%s]%d%%#[default,fg=%s]%s  week #[fg=%s%s]%d%%#[default,fg=%s]%s ' \
+#   󰚩 5h 42% ↻2h13m  wk 13% ↻3d4h      (5-hour session window, then weekly)
+printf '#[fg=%s]󰚩 5h #[fg=%s%s]%d%%#[fg=%s,nobold]%s  wk #[fg=%s%s]%d%%#[fg=%s,nobold]%s  ' \
        "$dim" "$value" "$emphasis" "$five"  "$dim" "$(until_reset "$five_reset")" \
        "$value" "$emphasis" "$seven" "$dim" "$(until_reset "$seven_reset")"
